@@ -56,6 +56,23 @@ class GitTest {
         }
     }
 
+    // ── Index lock ────────────────────────────────────────────────────────
+
+    /** A status that rewrites the index takes index.lock and makes a concurrent pull fail. */
+    @Test @Order(2)
+    fun `status never rewrites the index`() {
+        val index = File(repoDir, ".git/index")
+        val before = index.readBytes()
+        // Stale stat info: plain `git status` would refresh the index on disk.
+        File(repoDir, "README.md").setLastModified(System.currentTimeMillis() - 60_000)
+
+        assertTrue(git.status().success)
+        assertTrue(git.statusFast().success)
+        assertNotNull(git.statusFull())
+
+        assertArrayEquals(before, index.readBytes())
+    }
+
     // ── Config ────────────────────────────────────────────────────────────
 
     @Test @Order(2)

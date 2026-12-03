@@ -35,6 +35,18 @@ class Command(vararg command: String, path: String = "./") {
 
 
     //region Private helper functions
+    /**
+     * `git status` & co. rewrite the index just to refresh cached stat info, taking
+     * `.git/index.lock`: a background refresh could then make a running pull fail with
+     * "Unable to create index.lock". GIT_OPTIONAL_LOCKS=0 disables those writes only;
+     * commands that must modify the index still lock it. Set for git alone, so that
+     * terminals/editors we launch don't inherit it.
+     */
+    private fun processBuilder(directory: File) = ProcessBuilder(commandParts).directory(directory).also {
+        val program = commandParts.firstOrNull()?.let { part -> File(part).nameWithoutExtension }
+        if (program.equals("git", ignoreCase = true)) it.environment()["GIT_OPTIONAL_LOCKS"] = "0"
+    }
+
     private fun commandToCommandParts(vararg command: String): List<String> {
         var output = command.toList()
         if(command.size == 1){
@@ -48,7 +60,7 @@ class Command(vararg command: String, path: String = "./") {
         var realWorkingDirectory = workingDirFile
         if (path != null) realWorkingDirectory = Path.of(path).toAbsolutePath().toFile()
 
-        val process = ProcessBuilder(commandParts).directory(realWorkingDirectory).redirectErrorStream(true).start()
+        val process = processBuilder(realWorkingDirectory).redirectErrorStream(true).start()
 
         if (onLine != null) {
             val sb = StringBuilder()
@@ -69,7 +81,7 @@ class Command(vararg command: String, path: String = "./") {
 
     /** Runs the command and returns raw stdout bytes (stderr discarded), or null on non-zero exit. */
     fun executeBytes(): ByteArray? {
-        val process = ProcessBuilder(commandParts).directory(workingDirFile)
+        val process = processBuilder(workingDirFile)
             .redirectError(ProcessBuilder.Redirect.DISCARD).start()
         val bytes = process.inputStream.readAllBytes()
         code = process.waitFor()
