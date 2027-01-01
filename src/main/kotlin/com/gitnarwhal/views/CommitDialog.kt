@@ -1,7 +1,9 @@
 package com.gitnarwhal.views
 
 import com.gitnarwhal.backend.Git
+import com.gitnarwhal.utils.Command
 import java.awt.BorderLayout
+import java.awt.Cursor
 import java.awt.Dimension
 import java.awt.FlowLayout
 import java.awt.GridLayout
@@ -27,6 +29,9 @@ class CommitDialog(
     private val commitBtn  = JButton("Commit")
     private val amendCheck = JCheckBox("Amend previous commit")
     private val pushCheck  = JCheckBox("Push after commit")
+    private val stageButtons = mutableListOf<JButton>()
+    /** True while git runs in background: staging and committing are disabled. */
+    private var busy = false
 
     init {
         defaultCloseOperation = DISPOSE_ON_CLOSE
@@ -49,35 +54,30 @@ class CommitDialog(
         val panel = JPanel(GridLayout(1, 2, 8, 0))
         panel.border = BorderFactory.createEmptyBorder(8, 8, 0, 8)
 
-        panel.add(filePane("Staged", stagedList, "Unstage selected") {
-            stagedList.selectedValuesList.forEach { git.unstage(it.substring(2)) }
-            refresh()
+        panel.add(filePane("Staged", stagedList, "Unstage selected", "Unstage all") { entries ->
+            runGit("Unstage failed") { git.unstagePaths(pathsToUnstage(entries)) }
         })
-        panel.add(filePane("Unstaged / Untracked", unstagedList, "Stage selected") {
-            unstagedList.selectedValuesList.forEach { git.add(it.substring(2)) }
-            refresh()
+        panel.add(filePane("Unstaged / Untracked", unstagedList, "Stage selected", "Stage all") { entries ->
+            runGit("Stage failed") { git.stagePaths(pathsToStage(entries)) }
         })
         return panel
     }
 
-    private fun filePane(title: String, list: JList<String>, btnText: String, action: () -> Unit): JPanel {
+    private fun filePane(
+        title: String, list: JList<String>, btnText: String, allText: String,
+        action: (List<String>) -> Unit
+    ): JPanel {
         val p = JPanel(BorderLayout(4, 4))
         p.border = BorderFactory.createTitledBorder(title)
         list.selectionMode = ListSelectionModel.MULTIPLE_INTERVAL_SELECTION
         p.add(JScrollPane(list), BorderLayout.CENTER)
-        val btn = JButton(btnText).apply { addActionListener { action() } }
-        val stageAllBtn = JButton(if (title.startsWith("Staged")) "Unstage all" else "Stage all").apply {
-            addActionListener {
-                val model = list.model as DefaultListModel<String>
-                (0 until model.size).forEach { i ->
-                    val path = model.get(i).substring(2)
-                    if (title.startsWith("Staged")) git.unstage(path) else git.add(path)
-                }
-                refresh()
-            }
+        val btn = JButton(btnText).apply { addActionListener { action(list.selectedValuesList) } }
+        val allBtn = JButton(allText).apply {
+            addActionListener { action((0 until list.model.size).map { list.model.getElementAt(it) }) }
         }
+        stageButtons += listOf(btn, allBtn)
         val bar = JPanel(FlowLayout(FlowLayout.LEFT, 4, 4))
-        bar.add(btn); bar.add(stageAllBtn)
+        bar.add(btn); bar.add(allBtn)
         p.add(bar, BorderLayout.SOUTH)
         return p
     }
@@ -117,24 +117,49 @@ class CommitDialog(
             )
             if (choice == JOptionPane.YES_OPTION) messageArea.text = lastMsg
         }
-        refresh()
+        updateButtons()
     }
 
-    fun refresh() {
-        val status = git.status()
+    fun refresh() = runGit("Git status failed") { null }
+
+    /** Runs [work] and then `git status` off the EDT, and shows the result. */
+    private fun runGit(errorTitle: String, work: () -> Command?) {
+        busy = true
+        updateButtons()
+        object : SwingWorker<Pair<Command?, Command>, Void>() {
+            override fun doInBackground() = work() to git.status()
+            override fun done() {
+                busy = false
+                val error = try {
+                    val (result, status) = get()
+                    showStatus(status)
+                    result?.takeIf { !it.success }?.output
+                } catch (e: Exception) {
+                    e.cause?.message ?: e.toString()
+                }
+                updateButtons()
+                if (error != null && isDisplayable) {
+                    JOptionPane.showMessageDialog(this@CommitDialog, error, errorTitle, JOptionPane.ERROR_MESSAGE)
+                }
+            }
+        }.execute()
+    }
+
+    private fun updateButtons() {
+        stageButtons.forEach { it.isEnabled = !busy }
+        commitBtn.isEnabled = !busy && (stagedModel.size() > 0 || amendCheck.isSelected)
+        cursor = Cursor.getPredefinedCursor(if (busy) Cursor.WAIT_CURSOR else Cursor.DEFAULT_CURSOR)
+    }
+
+    private fun showStatus(status: Command) {
         val staged = mutableListOf<String>()
         val unstaged = mutableListOf<String>()
-        if (!status.success) {
-            stagedList.setEntries(staged)
-            unstagedList.setEntries(unstaged)
-            return
-        }
 
-        for (raw in status.output.lines()) {
+        for (raw in if (status.success) status.output.lines() else emptyList()) {
             if (raw.isBlank() || raw.startsWith("##")) continue
             if (raw.length < 3) continue
             val xy = raw.substring(0, 2)
-            val path = raw.substring(3).substringBefore(" -> ").trim()
+            val path = raw.substring(3).trim()   // renames: "old -> new"
             val stagedCode   = xy[0]
             val unstagedCode = xy[1]
             if (stagedCode != ' ' && stagedCode != '?') staged.add("$stagedCode $path")
@@ -142,7 +167,6 @@ class CommitDialog(
         }
         stagedList.setEntries(staged)
         unstagedList.setEntries(unstaged)
-        commitBtn.isEnabled = stagedModel.size() > 0 || amendCheck.isSelected
     }
 
     private fun doCommit() {
@@ -168,5 +192,15 @@ class CommitDialog(
         } else {
             JOptionPane.showMessageDialog(this, "Commit failed:\n\n${result.output}", "Commit", JOptionPane.ERROR_MESSAGE)
         }
+    }
+
+    companion object {
+        /** Unstaging a rename needs both sides, otherwise half of it stays staged. */
+        internal fun pathsToUnstage(entries: List<String>): List<String> =
+            entries.flatMap { it.substring(2).split(" -> ") }.distinct()
+
+        /** Only the new side of a rename exists on disk: `git add` of the old one fails the whole batch. */
+        internal fun pathsToStage(entries: List<String>): List<String> =
+            entries.map { it.substring(2).substringAfter(" -> ") }.distinct()
     }
 }
