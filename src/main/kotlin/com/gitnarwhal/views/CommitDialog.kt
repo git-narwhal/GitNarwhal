@@ -29,6 +29,7 @@ class CommitDialog(
     private val commitBtn  = JButton("Commit")
     private val amendCheck = JCheckBox("Amend previous commit")
     private val pushCheck  = JCheckBox("Push after commit")
+    private val cancelBtn  = JButton("Cancel")
     private val stageButtons = mutableListOf<JButton>()
     /** True while git runs in background: staging and committing are disabled. */
     private var busy = false
@@ -93,9 +94,9 @@ class CommitDialog(
         val buttons = JPanel(FlowLayout(FlowLayout.RIGHT, 8, 4))
         buttons.add(amendCheck)
         buttons.add(pushCheck)
-        val cancel = JButton("Cancel").apply { addActionListener { dispose() } }
+        cancelBtn.addActionListener { dispose() }
         commitBtn.addActionListener { doCommit() }
-        buttons.add(cancel); buttons.add(commitBtn)
+        buttons.add(cancelBtn); buttons.add(commitBtn)
 
         south.add(msgPanel, BorderLayout.CENTER)
         south.add(buttons,  BorderLayout.SOUTH)
@@ -147,6 +148,8 @@ class CommitDialog(
 
     private fun updateButtons() {
         stageButtons.forEach { it.isEnabled = !busy }
+        listOf(amendCheck, pushCheck, cancelBtn).forEach { it.isEnabled = !busy }
+        messageArea.isEditable = !busy
         commitBtn.isEnabled = !busy && (stagedModel.size() > 0 || amendCheck.isSelected)
         cursor = Cursor.getPredefinedCursor(if (busy) Cursor.WAIT_CURSOR else Cursor.DEFAULT_CURSOR)
     }
@@ -175,23 +178,43 @@ class CommitDialog(
             JOptionPane.showMessageDialog(this, "Commit message is required.", "Commit", JOptionPane.WARNING_MESSAGE)
             return
         }
-        val result = if (amendCheck.isSelected) {
-            if (msg.isBlank()) git.commitAmend() else git.commitAmend(msg)
-        } else {
-            git.commit(msg)
-        }
-        if (result.success) {
-            if (pushCheck.isSelected) {
-                val pushResult = git.push()
-                if (!pushResult.success) {
-                    JOptionPane.showMessageDialog(this, "Commit succeeded but push failed:\n\n${pushResult.output}", "Push", JOptionPane.ERROR_MESSAGE)
+        val amend = amendCheck.isSelected
+        val push  = pushCheck.isSelected
+        busy = true
+        updateButtons()
+        // Commit hooks and push can take minutes: keep them off the EDT.
+        object : SwingWorker<Pair<Command, Command?>, Void>() {
+            override fun doInBackground(): Pair<Command, Command?> {
+                val commit = when {
+                    !amend        -> git.commit(msg)
+                    msg.isBlank() -> git.commitAmend()
+                    else          -> git.commitAmend(msg)
                 }
+                return commit to (if (commit.success && push) git.push() else null)
             }
-            onSuccess()
-            dispose()
-        } else {
-            JOptionPane.showMessageDialog(this, "Commit failed:\n\n${result.output}", "Commit", JOptionPane.ERROR_MESSAGE)
-        }
+            override fun done() {
+                busy = false
+                updateButtons()
+                val (commit, pushed) = try { get() } catch (e: Exception) {
+                    showError("Commit", e.cause?.message ?: e.toString())
+                    return
+                }
+                if (!commit.success) {
+                    showError("Commit", "Commit failed:\n\n${commit.output}")
+                    return
+                }
+                if (pushed != null && !pushed.success) {
+                    showError("Push", "Commit succeeded but push failed:\n\n${pushed.output}")
+                }
+                onSuccess()
+                dispose()
+            }
+        }.execute()
+    }
+
+    /** Also reports when the dialog was closed while git was still running. */
+    private fun showError(title: String, message: String) {
+        JOptionPane.showMessageDialog(if (isDisplayable) this else owner, message, title, JOptionPane.ERROR_MESSAGE)
     }
 
     companion object {
