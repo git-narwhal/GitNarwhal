@@ -474,7 +474,7 @@ class RepoTab(var path: String, val tabTitle: String) : JPanel(BorderLayout()) {
             }
             override fun done() {
                 val files = try { get() } catch (_: Exception) { return }
-                files.forEach { commitFileModel.addElement(it) }
+                commitFileList.setEntries(files)
                 commitFileLabel.text = "${files.size} file${if (files.size != 1) "s" else ""}"
                 if (files.isNotEmpty()) commitFileList.selectedIndex = 0
             }
@@ -945,7 +945,8 @@ class RepoTab(var path: String, val tabTitle: String) : JPanel(BorderLayout()) {
         val prevFiles  = currentDiffFiles
         val prevStaged = currentDiffStaged
 
-        stagedModel.clear(); unstagedModel.clear()
+        val staged = mutableListOf<String>()
+        val unstaged = mutableListOf<String>()
         val conflictCodes = setOf("UU","AA","DD","AU","UA","DU","UD")
         val conflictFiles = mutableListOf<String>()
         for (line in out.lines()) {
@@ -955,12 +956,14 @@ class RepoTab(var path: String, val tabTitle: String) : JPanel(BorderLayout()) {
             val code = "$x$y"
             if (code in conflictCodes) {
                 conflictFiles.add(file)
-                unstagedModel.addElement("! $file")
+                unstaged.add("! $file")
             } else {
-                if (x != ' ' && x != '?') stagedModel.addElement("$x $file")
-                if (y == 'M' || y == 'D' || y == '?') unstagedModel.addElement("$y $file")
+                if (x != ' ' && x != '?') staged.add("$x $file")
+                if (y == 'M' || y == 'D' || y == '?') unstaged.add("$y $file")
             }
         }
+        stagedList.setEntries(staged)
+        unstagedList.setEntries(unstaged)
         stagedHeaderLabel.text   = "Staged files (${stagedModel.size()} files)"
         unstagedHeaderLabel.text = "Unstaged files (${unstagedModel.size()} files)"
 

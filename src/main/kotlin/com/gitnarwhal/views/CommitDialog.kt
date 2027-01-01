@@ -122,9 +122,13 @@ class CommitDialog(
 
     fun refresh() {
         val status = git.status()
-        stagedModel.clear()
-        unstagedModel.clear()
-        if (!status.success) return
+        val staged = mutableListOf<String>()
+        val unstaged = mutableListOf<String>()
+        if (!status.success) {
+            stagedList.setEntries(staged)
+            unstagedList.setEntries(unstaged)
+            return
+        }
 
         for (raw in status.output.lines()) {
             if (raw.isBlank() || raw.startsWith("##")) continue
@@ -133,9 +137,11 @@ class CommitDialog(
             val path = raw.substring(3).substringBefore(" -> ").trim()
             val stagedCode   = xy[0]
             val unstagedCode = xy[1]
-            if (stagedCode != ' ' && stagedCode != '?') stagedModel.addElement("$stagedCode $path")
-            if (unstagedCode != ' ')                    unstagedModel.addElement("$unstagedCode $path")
+            if (stagedCode != ' ' && stagedCode != '?') staged.add("$stagedCode $path")
+            if (unstagedCode != ' ')                    unstaged.add("$unstagedCode $path")
         }
+        stagedList.setEntries(staged)
+        unstagedList.setEntries(unstaged)
         commitBtn.isEnabled = stagedModel.size() > 0 || amendCheck.isSelected
     }
 
